@@ -1,0 +1,142 @@
+"""Rebuild data/ from the sheet imports in import/ and the machine logs in logs/.
+
+The output depends only on those inputs, so any machine can rebuild and a conflict in data/ is resolved by
+pulling and rebuilding. Every factor is checked to be a prime factor of N before it is written.
+Usage: python3 tools/build.py
+"""
+import csv
+import json
+import math
+import os
+import sys
+import time
+
+import sympy
+
+import m4p
+
+IMPORT = os.path.join(m4p.REPO, "import")
+DATA = os.path.join(m4p.REPO, "data")
+SD_FLOOR = 1e-14
+
+
+def csv_rows(name):
+    with open(os.path.join(IMPORT, name), newline="") as fh:
+        return [[c.strip() for c in r] for r in list(csv.reader(fh))[1:] if r and r[0].strip()]
+
+
+def load_imports():
+    """{p: {"factors": set, "tf": int}} from the Google Sheets exports."""
+    ex = {}
+
+    def entry(p):
+        return ex.setdefault(p, {"factors": set(), "tf": None})
+
+    # Smallest known factor (lo == hi), or the TF depth 2^b as lo when no factor is below it.
+    for r in csv_rows("old_tf_bounds.csv"):
+        p, lo = int(r[0]), int(r[1])
+        e = entry(p)
+        if r[2] and int(r[2]) == lo:
+            e["factors"].add(lo)
+            # The levels below q0 found nothing; q0's own level may have stopped at the find.
+            e["tf"] = lo.bit_length() - 1
+        else:
+            if lo & (lo - 1):
+                raise SystemExit(f"old_tf_bounds.csv p={p}: open lower bound {lo} is not a power of 2")
+            e["tf"] = lo.bit_length() - 1
+            if r[2]:
+                e["factors"].add(int(r[2]))
+    # Every factor below 2^depth is known (p <= 51203).
+    for r in csv_rows("bitdepths.csv"):
+        entry(int(r[0]))["tf"] = int(r[1])
+    for r in csv_rows("more_factors.csv"):
+        entry(int(r[0]))["factors"].update(int(c) for c in r[3:] if c)
+    # Tab-separated: p, then per-part t-levels or factor sizes, then factors.
+    with open(os.path.join(IMPORT, "oversized_m4p_upto100k.tsv")) as fh:
+        for line in fh:
+            cells = [c.strip() for c in line.rstrip("\r\n").split("\t")]
+            if cells[0].isdigit():
+                entry(int(cells[0]))["factors"].update(int(c) for c in cells[5:] if c)
+    return ex
+
+
+def apply_events(ex):
+    """Add log events: factors, completed TF ranges and ECM work per part."""
+    ranges = {}
+    for ev in m4p.read_events():
+        p = ev["p"]
+        e = ex.setdefault(p, {"factors": set(), "tf": None})
+        kind = ev["ev"]
+        if kind == "tf":
+            ranges.setdefault(p, []).append((ev["lo"], ev["hi"]))
+            e["factors"].update(int(q) for q in ev["factors"])
+        elif kind == "factor":
+            e["factors"].add(int(ev["q"]))
+        elif kind == "ecm":
+            w = m4p.curve_work(ev["b1"], ev["b2"], ev["curves"])
+            for part in m4p.ECM_NUMBERS[ev["number"]]:
+                e.setdefault("work", {})[part] = e.get("work", {}).get(part, 0.0) + w
+        elif kind == "ecm_work":
+            e.setdefault("work", {})[ev["part"]] = e.get("work", {}).get(ev["part"], 0.0) + ev["work"]
+        else:
+            raise SystemExit(f"unknown event kind {kind!r}: {ev}")
+    for p, rs in ranges.items():
+        tf = ex[p]["tf"] or 0
+        for lo, hi in sorted(rs):
+            if lo <= tf:
+                tf = max(tf, hi)
+        ex[p]["tf"] = tf
+
+
+def entry_json(p, e):
+    by_part = {}
+    for q in e["factors"]:
+        by_part.setdefault(m4p.check_factor(p, q), []).append(q)
+    factors = sorted(e["factors"])
+    if factors:
+        limit = 2 ** m4p.cutoff_bits(p, factors[0])
+        factors = [q for q in factors if q < limit]
+        by_part = {part: sorted(q for q in qs if q < limit) for part, qs in by_part.items()}
+    work = e.get("work", {})
+    known, mean, sd = m4p.model(p, factors, e["tf"] or 0, work)
+    out = {"tf": e["tf"]}
+    t = {part: round(m4p.t_for_work(work[part]), 1) for part in m4p.PARTS if work.get(part, 0) > 0}
+    if t:
+        out["t"] = t
+    if factors:
+        out["factors"] = {part: [str(q) for q in by_part[part]] for part in m4p.PARTS if by_part.get(part)}
+    log4 = {"known": round(known, 7)} if known is not None else {}
+    # Below SD_FLOOR the spread is float rounding, not the model.
+    log4.update(mean=round(mean, 7), sd=float(f"{sd:.2g}") if sd >= SD_FLOOR else 0.0)
+    out["log4"] = log4
+    return out
+
+
+def main():
+    with open(os.path.join(m4p.REPO, "config.json")) as fh:
+        config = json.load(fh)
+    p_max, shard = config["p_max"], config["shard_size"]
+    start = time.time()
+    ex = load_imports()
+    apply_events(ex)
+    primes = list(sympy.primerange(3, p_max + 1))
+    stray = sorted(p for p in ex if p > p_max or not sympy.isprime(p))
+    if stray:
+        raise SystemExit(f"data for exponents outside the primes up to p_max={p_max}: {stray[:10]}")
+    os.makedirs(DATA, exist_ok=True)
+    for lo in range(0, p_max + 1, shard):
+        hi = lo + shard - 1
+        lines = []
+        for p in primes:
+            if lo <= p <= hi:
+                e = ex.get(p, {"factors": set(), "tf": None})
+                lines.append(f'"{p}": {json.dumps(entry_json(p, e), separators=(", ", ": "))}')
+        path = os.path.join(DATA, f"{lo:06d}-{hi:06d}.json")
+        with open(path + ".tmp", "w") as fh:
+            fh.write("{\n" + ",\n".join(lines) + "\n}\n")
+        os.replace(path + ".tmp", path)
+        print(f"{os.path.relpath(path, m4p.REPO)}: {len(lines)} exponents ({time.time() - start:.0f} s)", flush=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

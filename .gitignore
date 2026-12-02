@@ -1,0 +1,3 @@
+.machine
+__pycache__/
+*.tmp
