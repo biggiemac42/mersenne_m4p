@@ -102,28 +102,46 @@ def log4_one_minus(log_prod):
         return np.log(-np.expm1(log_prod)) / math.log(4)
 
 
+def digit_grid(p, tf_bits):
+    """Digit sizes, STEP apart, where an unknown factor can be; empty if none."""
+    # Every factor is 2kp+1 > 2p, whatever the recorded depth.
+    d_lo = max(tf_bits, math.log2(2 * p + 1)) * math.log10(2)
+    # A part has about p bits; nothing hides above it.
+    d_hi = min(DMAX, p * math.log10(2))
+    return np.arange(d_lo, d_hi, STEP) if d_hi > d_lo else np.empty(0)
+
+
+def intensity(grid, work):
+    """Expected unknown factors of one part per digit at each grid point, after ECM `work` on that part."""
+    return np.exp(-work / np.exp(log_cost(grid))) / grid
+
+
+def sample_hidden(rng, grid, lam):
+    """Sum of 10^-digits over a Poisson process with intensity lam on grid, in each of WORLDS worlds."""
+    cdf = np.concatenate([[0.0], np.cumsum(lam[:-1] * STEP)])
+    n = rng.poisson(cdf[-1], size=WORLDS)
+    digits = np.interp(rng.uniform(0, cdf[-1], size=int(n.sum())), cdf, grid)
+    return np.bincount(np.repeat(np.arange(WORLDS), n), weights=10.0 ** -digits, minlength=WORLDS)
+
+
+def log4_with_hidden(log_prod, hidden, any_known):
+    """log4(1 - phi/N) per world, given the known factors' log_prod and each world's hidden sum of 1/q."""
+    # With no factor known or hidden below DMAX digits, 1 - phi/N is at most ~10^-DMAX.
+    return log4_one_minus(log_prod - np.maximum(hidden, 0.0 if any_known else 10.0 ** -DMAX))
+
+
 def model(p, factors, tf_bits, work):
     """(known, mean, sd) of log4(1 - phi/N): known from the listed factors alone; mean and sd over the model's
     unknown factors. factors: list of ints; work: {part: ECM work}."""
     log_prod = sum(math.log1p(-1 / q) for q in factors)
     known = float(log4_one_minus(log_prod)) if factors else None
     rng = np.random.default_rng(p)
-    # Every factor is 2kp+1 > 2p, whatever the recorded depth.
-    d_lo = max(tf_bits, math.log2(2 * p + 1)) * math.log10(2)
-    # A part has about p bits; nothing hides above it.
-    d_hi = min(DMAX, p * math.log10(2))
+    grid = digit_grid(p, tf_bits)
     hidden = np.zeros(WORLDS)
-    if d_hi > d_lo:
-        grid = np.arange(d_lo, d_hi, STEP)
-        cost = np.exp(log_cost(grid))
+    if grid.size:
         for part in PARTS:
-            lam = np.exp(-work.get(part, 0.0) / cost) / grid
-            cdf = np.concatenate([[0.0], np.cumsum(lam[:-1] * STEP)])
-            n = rng.poisson(cdf[-1], size=WORLDS)
-            digits = np.interp(rng.uniform(0, cdf[-1], size=int(n.sum())), cdf, grid)
-            hidden += np.bincount(np.repeat(np.arange(WORLDS), n), weights=10.0 ** -digits, minlength=WORLDS)
-    # With no factor known or hidden below DMAX digits, 1 - phi/N is at most ~10^-DMAX.
-    y = log4_one_minus(log_prod - np.maximum(hidden, 10.0 ** -DMAX if not factors else 0.0))
+            hidden += sample_hidden(rng, grid, intensity(grid, work.get(part, 0.0)))
+    y = log4_with_hidden(log_prod, hidden, bool(factors))
     return known, float(y.mean()), float(y.std())
 
 

@@ -88,15 +88,21 @@ def apply_events(ex):
         ex[p]["tf"] = tf
 
 
+def listed_factors(p, factors):
+    """The factors below the cutoff, ascending: the ones data/ lists and the model uses."""
+    factors = sorted(factors)
+    if not factors:
+        return []
+    limit = 2 ** m4p.cutoff_bits(p, factors[0])
+    return [q for q in factors if q < limit]
+
+
 def entry_json(p, e):
+    part_of_q = {q: m4p.check_factor(p, q) for q in e["factors"]}
+    factors = listed_factors(p, e["factors"])
     by_part = {}
-    for q in e["factors"]:
-        by_part.setdefault(m4p.check_factor(p, q), []).append(q)
-    factors = sorted(e["factors"])
-    if factors:
-        limit = 2 ** m4p.cutoff_bits(p, factors[0])
-        factors = [q for q in factors if q < limit]
-        by_part = {part: sorted(q for q in qs if q < limit) for part, qs in by_part.items()}
+    for q in factors:
+        by_part.setdefault(part_of_q[q], []).append(q)
     work = e.get("work", {})
     known, mean, sd = m4p.model(p, factors, e["tf"] or 0, work)
     out = {"tf": e["tf"]}

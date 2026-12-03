@@ -62,5 +62,7 @@ Python 3 with numpy and sympy. Each machine names its log folder once: `echo <na
 - `python3 tools/tf_run.py prepare|run|record ...`: trial factoring with the M4P build of mfaktc
   (`tools/mfaktc-m4p.patch`, applied to github.com/primesearch/mfaktc). `record` logs finished ranges as `tf`
   events. Exponents below 1000 are not supported.
+- `python3 tools/next_work.py <gpu_hours> <jobs.csv>`: the TF bit levels expected to narrow log4 the most per GPU-hour
+  under the model, written as jobs for `tf_run.py prepare`. Record finished runs and rebuild before asking again.
 
 To share results: pull, log, rebuild, commit `logs/` and `data/` together, push.
