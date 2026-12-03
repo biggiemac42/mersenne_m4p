@@ -11,9 +11,12 @@ GPU-hour until the budget is spent, each exponent's next level assuming the ones
 import argparse
 import csv
 import heapq
+import json
 import math
+import os
 
 import numpy as np
+import sympy
 
 import build
 import m4p
@@ -64,9 +67,9 @@ def level_value(p, log_prod, any_known, b, work):
 
 
 class Exponent:
-    def __init__(self, p, e):
-        factors = build.listed_factors(p, e["factors"])
-        self.p, self.work, self.depth = p, e.get("work", {}), e["tf"] or 0
+    def __init__(self, p, e, gimps_ecm):
+        _, factors, self.work = build.model_inputs(p, e, gimps_ecm)
+        self.p, self.depth = p, m4p.tf_depth(p, e["tf"])
         self.start = self.depth
         self.log_prod = sum(math.log1p(-1 / q) for q in factors)
         self.any_known = bool(factors)
@@ -87,10 +90,14 @@ def main():
     a = ap.parse_args()
     if a.p_min < MIN_EXPONENT:
         raise SystemExit(f"tf_run.py does not support exponents below {MIN_EXPONENT}")
+    with open(os.path.join(m4p.REPO, "config.json")) as fh:
+        p_max = min(a.p_max or math.inf, json.load(fh)["p_max"])
     ex = build.load_imports()
     build.apply_events(ex)
-    exps = {p: Exponent(p, e) for p, e in ex.items()
-            if a.p_min <= p and (a.p_max is None or p <= a.p_max) and (e["tf"] or 0) < MAX_BITS}
+    gimps_ecm = build.load_gimps_ecm()
+    exps = {p: Exponent(p, ex.get(p, {"factors": set(), "tf": None}), gimps_ecm)
+            for p in sympy.primerange(a.p_min, p_max + 1)}
+    exps = {p: x for p, x in exps.items() if x.depth < MAX_BITS}
     heap = []
     for p, x in exps.items():
         rate, value, hours = x.next_level()

@@ -22,14 +22,15 @@ L and A are the Aurifeuillian halves of 4^p + 1; whichever one 5 divides is take
 
 | field | meaning |
 |---|---|
-| `tf` | every prime factor below 2^tf is known |
-| `t` | ECM t-level per part (digits); absent when no ECM is recorded |
+| `tf` | every prime factor below 2^tf is known; at least floor(log2(2p+1)), since every factor is 2kp+1 |
+| `t` | ECM t-level per part (digits), GIMPS's included; absent for parts with no ECM known |
 | `factors` | known prime factors by part, as decimal strings; factors at or above 2^(ceil(log2(p·q0)) + 20) are left out (q0 = smallest known factor), since they move log4 by less than ~2^-20/p relative |
 | `log4.known` | log4(1 - phi/N) from the listed factors alone |
 | `log4.mean`, `log4.sd` | the model's estimate once undiscovered factors are counted |
 
 The model treats undiscovered factors of each part as a Poisson process above 2^tf with intensity 1/b per bit level
 (about 1/d per decimal digit), each missed by ECM with probability exp(-work/C(d)), where C(d) is the work of a t_d.
+A part's ECM work is the larger of GIMPS's depth (`gimps_ecm.csv`) and its `ecm_work` totals, plus its `ecm` curves.
 It is sampled in 4000 worlds with the exponent as seed, so a rebuild gives the same numbers.
 
 `data/` is generated: never edit it by hand.
@@ -39,15 +40,17 @@ It is sampled in 4000 worlds with the exponent as seed, so a rebuild gives the s
 - `import/`: the Google Sheets exports as delivered: `old_tf_bounds.csv` (smallest known factor, or 2^TF depth when
   none is known), `bitdepths.csv` (TF depth for p <= 51203), `more_factors.csv` (factors for p <= 51203, bounds in
   log4), `largestconfirmed.csv` (p, log4 of a smallest factor whose bit level was rechecked), and
-  `oversized_m4p_upto100k.tsv` (the ECM table for the 48 exponents below 100k with large factors).
+  `oversized_m4p_upto100k.tsv` (the ECM table for the 48 exponents below 100k with large factors). Also
+  `gimps_ecm.csv`: the ECM depth GIMPS has reached on M (p <= 1M: t25 when M has a known factor, t40 when not) and W
+  (p <= 200k: t25), conservatively rounded; a part counts as factored when this database knows a factor of it.
 - `logs/<machine>/<YYYY-MM>.jsonl`: each machine's append-only record of work done, one JSON event per line:
 
 | event | fields | meaning |
 |---|---|---|
 | `tf` | p, lo, hi, factors | every candidate in [2^lo, 2^hi) tested; factors = primes found |
 | `factor` | p, q | a prime factor found by any means |
-| `ecm` | p, number, b1, b2, curves | curves run on `number`: M, W, LA (4^p+1), MW (2^(2p)-1) or ALL (2^(4p)-1) |
-| `ecm_work` | p, part, work | effort known only as a total, in B1·curves of default-B2 curves |
+| `ecm` | p, number, b1, b2, curves | curves run on `number`: M, W, LA (4^p+1), MW (2^(2p)-1) or ALL (2^(4p)-1), on top of any total |
+| `ecm_work` | p, part, work | everyone's effort on the part, known only as a total, in B1·curves of default-B2 curves |
 
 Every event also has `by` (program or source) and `at` (UTC time). A machine only ever appends to its own folder, so
 machines never conflict on logs.
@@ -64,5 +67,21 @@ Python 3 with numpy and sympy. Each machine names its log folder once: `echo <na
   events. Exponents below 1000 are not supported.
 - `python3 tools/next_work.py <gpu_hours> <jobs.csv>`: the TF bit levels expected to narrow log4 the most per GPU-hour
   under the model, written as jobs for `tf_run.py prepare`. Record finished runs and rebuild before asking again.
+- `python3 tools/factordb_import.py [--p-min P] [--p-max P] [--factorless]`: log the factors factordb.com knows that
+  this database lacks (within the listed-factor bound). It reports any it finds below the recorded TF depth.
+  `--factorless` looks up only exponents with no known factor, the ones whose log4 factordb's deep GIMPS factors
+  can still move.
+- `python3 tools/factordb_report.py [--p-min P] [--p-max P] [--dry-run] [--create] [--quota-share F]`: submit to
+  factordb, anonymously, the known factors it lacks. Run it after logging new factors. `--create` also stores
+  2^(4p)-1 for every exponent factordb lacks it for (7 new numbers each, against factordb's 5000 per 30 minutes; the
+  server time it takes, ~5 s per exponent, is the tighter limit). Missing factors of 2^p-1 are listed at the end: factordb imports
+  mersenne.ca's Mersenne factors, so these are probably new to GIMPS too and worth reporting at mersenne.org.
+
+Both factordb tools look up 2^(4p)-1 for each exponent through `tools/factordb.py`, which keeps to factordb's rules
+for scripts (one request at a time, a second apart, and a wait for the 30-minute window to reset once half of any
+budget is used), so a pass over every exponent takes hours. factordb only knows numbers it has stored: 2^n-1 up to
+about n = 2^21 (p up to ~524k), and only some beyond. Where 2^(4p)-1 is not stored, the tools use 2^p-1, 2^p+1 and
+2^(2p)+1 instead. Without `--create`, factors whose part has no stored number (often L and A at large p) are
+counted, not sent.
 
 To share results: pull, log, rebuild, commit `logs/` and `data/` together, push.

@@ -1,0 +1,3 @@
+part,p_max,t_if_part_has_factor,t_if_not
+W,200000,25,25
+M,1000000,25,40

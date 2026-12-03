@@ -218,23 +218,31 @@ def record(run_dir):
     if os.path.exists(marker):
         with open(marker) as fh:
             done = json.load(fh)
-    events = []
+    events, partial = [], []
     for d in band_dirs(run_dir):
         rs = results(d)
         for r in rs[done.get(os.path.basename(d), 0):]:
-            if not r["rangecomplete"]:
-                continue
             prog = r["program"]
             by = f"mfaktc {prog['version']} M4P" if prog["name"] == "mfaktc" else prog["name"]
-            events.append({"ev": "tf", "p": r["exponent"], "lo": r["bitlo"], "hi": r["bithi"],
-                           "factors": [str(q) for q in prime_factors(r["exponent"], r.get("factors", []))],
-                           "by": by, "at": r["timestamp"].replace(" ", "T") + "Z"})
+            p, at = r["exponent"], r["timestamp"].replace(" ", "T") + "Z"
+            primes = [str(q) for q in prime_factors(p, r.get("factors", []))]
+            if r["rangecomplete"]:
+                events.append({"ev": "tf", "p": p, "lo": r["bitlo"], "hi": r["bithi"], "factors": primes,
+                               "by": by, "at": at})
+            else:
+                # mfaktc stops a range after 20 reported factors (composites count), but each one is still found.
+                events += [{"ev": "factor", "p": p, "q": q, "by": by, "at": at} for q in primes]
+                partial.append(f"{p},{r['bitlo']},{r['bithi']}")
         done[os.path.basename(d)] = len(rs)
     m4p.append_events(events)
     with open(marker + ".tmp", "w") as fh:
         json.dump(done, fh)
     os.replace(marker + ".tmp", marker)
-    print(f"{len(events)} tf events logged")
+    print(f"{len(events)} events logged")
+    if partial:
+        print("Ranges mfaktc left incomplete (factors logged, depth not); rerun them in narrower bit levels:")
+        for job in partial:
+            print(f"  {job}")
 
 
 def collect(run_dir, out_csv):

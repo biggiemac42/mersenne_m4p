@@ -45,6 +45,11 @@ def check_factor(p, q):
     return part_of(p, q)
 
 
+def tf_depth(p, recorded):
+    """The TF depth: the recorded one, or floor(log2(2p+1)) if higher, since every factor is 2kp+1 > 2p."""
+    return max(recorded or 0, (2 * p + 1).bit_length() - 1)
+
+
 def cutoff_bits(p, q0):
     return math.ceil(math.log2(p) + math.log2(q0)) + CUTOFF_EXTRA_BITS
 
@@ -173,8 +178,14 @@ def append_events(events):
     for month, evs in sorted(by_month.items()):
         d = os.path.join(REPO, "logs", machine_name())
         os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, f"{month}.jsonl"), "a") as fh:
-            fh.writelines(json.dumps(ev, separators=(",", ":")) + "\n" for ev in evs)
+        text = "".join(json.dumps(ev, separators=(",", ":")) + "\n" for ev in evs).encode()
+        # One O_APPEND write, so tools logging at the same time never interleave lines.
+        fd = os.open(os.path.join(d, f"{month}.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            if os.write(fd, text) != len(text):
+                raise OSError(f"short write to the {month} log")
+        finally:
+            os.close(fd)
 
 
 def read_events():
