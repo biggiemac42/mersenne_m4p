@@ -7,6 +7,7 @@ Usage: python3 tools/build.py
 import csv
 import json
 import math
+import multiprocessing
 import os
 import sys
 import time
@@ -14,10 +15,14 @@ import time
 import sympy
 
 import m4p
+import steps
 
 IMPORT = os.path.join(m4p.REPO, "import")
 DATA = os.path.join(m4p.REPO, "data")
 SD_FLOOR = 1e-14
+# Exponents per task of the parallel build.
+CHUNK = 500
+_EX, _EXTERNAL = {}, {}
 
 
 def csv_rows(name):
@@ -151,7 +156,25 @@ def entry_json(p, e, external):
     # Below SD_FLOOR the spread is float rounding, not the model.
     log4.update(mean=round(mean, 7), sd=float(f"{sd:.2g}") if sd >= SD_FLOOR else 0.0)
     out["log4"] = log4
+    if sd >= SD_FLOOR:
+        nxt = steps.next_steps(p, factors, work, tf, out["tf"], pm1, sd)
+        if nxt:
+            out["next"] = {"best": max(nxt, key=lambda kind: nxt[kind][0]),
+                           **{kind: [sig2(step[0]), sig2(step[1])] + step[2:] for kind, step in nxt.items()}}
     return out
+
+
+def sig2(x):
+    return float(f"{x:.2g}")
+
+
+def entry_lines(primes):
+    """data/ lines for some exponents, from the state main() leaves in _EX and _EXTERNAL."""
+    lines = []
+    for p in primes:
+        entry = entry_json(p, _EX.get(p, {"factors": set(), "tf": None}), _EXTERNAL)
+        lines.append(f'"{p}": {json.dumps(entry, separators=(", ", ": "))}')
+    return lines
 
 
 def main():
@@ -167,18 +190,21 @@ def main():
     if stray:
         raise SystemExit(f"data for exponents outside the primes up to p_max={p_max}: {stray[:10]}")
     os.makedirs(DATA, exist_ok=True)
+    global _EX, _EXTERNAL
+    _EX, _EXTERNAL = ex, external
+    chunks = [primes[i:i + CHUNK] for i in range(0, len(primes), CHUNK)]
+    # Forked workers share ex and external; results come back in order.
+    with multiprocessing.get_context("fork").Pool(len(os.sched_getaffinity(0))) as pool:
+        lines = [line for chunk in pool.imap(entry_lines, chunks) for line in chunk]
     for lo in range(0, primes[-1] + 1, shard):
         hi = lo + shard - 1
-        lines = []
-        for p in primes:
-            if lo <= p <= hi:
-                e = ex.get(p, {"factors": set(), "tf": None})
-                lines.append(f'"{p}": {json.dumps(entry_json(p, e, external), separators=(", ", ": "))}')
+        shard_lines = [line for p, line in zip(primes, lines) if lo <= p <= hi]
         path = os.path.join(DATA, f"{lo:06d}-{hi:06d}.json")
         with open(path + ".tmp", "w") as fh:
-            fh.write("{\n" + ",\n".join(lines) + "\n}\n")
+            fh.write("{\n" + ",\n".join(shard_lines) + "\n}\n")
         os.replace(path + ".tmp", path)
-        print(f"{os.path.relpath(path, m4p.REPO)}: {len(lines)} exponents ({time.time() - start:.0f} s)", flush=True)
+        print(f"{os.path.relpath(path, m4p.REPO)}: {len(shard_lines)} exponents ({time.time() - start:.0f} s)",
+              flush=True)
 
 
 if __name__ == "__main__":

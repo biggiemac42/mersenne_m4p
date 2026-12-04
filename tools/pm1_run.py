@@ -19,7 +19,7 @@ import time
 
 import build
 import m4p
-import next_work
+import steps
 
 MPRIME = os.path.expanduser(os.environ.get("M4P_MPRIME", "~/factor-stuff/mprime/mprime"))
 POLL_SECONDS = 30
@@ -39,15 +39,15 @@ def prepare(run_dir, jobs_csv, workers, memory_mb):
         jobs = [(int(r[0]), r[1], int(float(r[2])), int(float(r[3]))) for r in csv.reader(fh)
                 if r and r[0].strip().isdigit()]
     for p, number, b1, b2 in jobs:
-        if number not in m4p.NUMBERS or not next_work.PM1_MIN_B1 <= b1 <= b2:
+        if number not in m4p.NUMBERS or not steps.PM1_MIN_B1 <= b1 <= b2:
             raise SystemExit(f"unsupported job {(p, number, b1, b2)}")
     ex = build.load_imports()
     build.apply_events(ex)
     # Longest first onto the least-loaded worker.
     load, lines = [0.0] * workers, [[] for _ in range(workers)]
-    for p, number, b1, b2 in sorted(jobs, key=lambda j: -next_work.pm1_hours(j[0], j[1], j[2], j[3])):
+    for p, number, b1, b2 in sorted(jobs, key=lambda j: -steps.pm1_hours(j[0], j[1], j[2], j[3])):
         w = load.index(min(load))
-        load[w] += next_work.pm1_hours(p, number, b1, b2)
+        load[w] += steps.pm1_hours(p, number, b1, b2)
         mult, c, _ = m4p.NUMBER_FORMS[number]
         factors = ",".join(str(q) for q in known_factors(p, number, ex))
         lines[w].append(f'Pminus1=1,2,{mult * p},{c},{b1},{b2},"{factors}"\n' if factors

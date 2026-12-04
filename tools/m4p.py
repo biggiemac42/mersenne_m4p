@@ -157,6 +157,9 @@ def pm1_miss(p, part, grid, runs):
     superset of what smaller ones find, so the best run decides (exact when the runs' bounds are nested)."""
     if not runs:
         return np.ones_like(grid)
+    # A run with neither bound above another's finds nothing more.
+    runs = {tuple(r) for r in runs}
+    runs = [r for r in runs if not any(o != r and o[0] >= r[0] and o[1] >= r[1] for o in runs)]
     return 1.0 - np.max([pm1_find_prob(p, part, grid, b1, b2) for b1, b2 in runs], axis=0)
 
 
@@ -164,6 +167,8 @@ def pm1_miss(p, part, grid, runs):
 # Unknown factors of each part form a Poisson process with intensity 1/d per decimal digit d (the GIMPS rule,
 # ~1/b per bit level) above the TF depth, each missed by ECM with probability exp(-work / C(d)).
 WORLDS = 4000
+# Bins of the smallest unknown factor's size that sample_hidden stratifies by.
+STRATA = 80
 DMAX = 300.0
 STEP = 0.01
 
@@ -195,11 +200,35 @@ def part_intensity(p, part, grid, work, pm1):
 
 
 def sample_hidden(rng, grid, lam):
-    """Sum of 10^-digits over a Poisson process with intensity lam on grid, in each of WORLDS worlds."""
-    cdf = np.concatenate([[0.0], np.cumsum(lam[:-1] * STEP)])
-    n = rng.poisson(cdf[-1], size=WORLDS)
-    digits = np.interp(rng.uniform(0, cdf[-1], size=int(n.sum())), cdf, grid)
-    return np.bincount(np.repeat(np.arange(WORLDS), n), weights=10.0 ** -digits, minlength=WORLDS)
+    """(hidden, weight) per world: the sum of 10^-digits over a Poisson process with intensity lam on grid, and the
+    world's probability. Worlds are stratified by the smallest point: none (one world), or in each of STRATA bins
+    geometric in digits, WORLDS // STRATA worlds each, weighted by the exact chance the smallest falls there. A rare
+    small factor, which moves log4 the most, so keeps its true weight however unlikely."""
+    cum = np.concatenate([[0.0], np.cumsum(lam[:-1] * STEP)])
+    mu = cum[-1] if cum.size else 0.0
+    hidden, weight = [np.zeros(1)], [np.array([math.exp(-mu)])]
+    if mu > 0:
+        per = WORLDS // STRATA
+        rows = np.arange(per)
+        cum_edges = np.interp(np.geomspace(grid[0], grid[-1], STRATA + 1), grid, cum)
+        for a, b in zip(cum_edges[:-1], cum_edges[1:]):
+            prob = math.exp(-a) - math.exp(-b)
+            if prob <= 0.0:
+                continue
+            # The smallest point, by the inverse CDF of 1 - e^-cum within [a, b); the rest are Poisson above it.
+            first = a - np.log1p(rng.uniform(size=per) * np.expm1(a - b))
+            n = rng.poisson(mu - first)
+            rest = np.repeat(first, n) + rng.uniform(size=int(n.sum())) * np.repeat(mu - first, n)
+            digits = np.interp(np.concatenate([first, rest]), cum, grid)
+            hidden.append(np.bincount(np.concatenate([rows, np.repeat(rows, n)]), weights=10.0 ** -digits,
+                                      minlength=per))
+            weight.append(np.full(per, prob / per))
+    return np.concatenate(hidden), np.concatenate(weight)
+
+
+def weighted_mean_sd(y, weight):
+    mean = float(weight @ y)
+    return mean, math.sqrt(max(float(weight @ (y - mean) ** 2), 0.0))
 
 
 def log4_with_hidden(log_prod, hidden, any_known):
@@ -214,14 +243,11 @@ def model(p, factors, tf, work, pm1):
     pm1: {part: [(b1, b2)]}."""
     log_prod = sum(math.log1p(-1 / q) for q in factors)
     known = float(log4_one_minus(log_prod)) if factors else None
-    rng = np.random.default_rng(p)
-    hidden = np.zeros(WORLDS)
-    for part in PARTS:
-        grid = digit_grid(p, tf[part])
-        if grid.size:
-            hidden += sample_hidden(rng, grid, part_intensity(p, part, grid, work, pm1))
-    y = log4_with_hidden(log_prod, hidden, bool(factors))
-    return known, float(y.mean()), float(y.std())
+    grid = digit_grid(p, min(tf.values()))
+    lam = sum(part_intensity(p, part, grid, work, pm1) * (grid >= tf[part] * math.log10(2)) for part in PARTS)
+    hidden, weight = sample_hidden(np.random.default_rng(p), grid, lam)
+    mean, sd = weighted_mean_sd(log4_with_hidden(log_prod, hidden, bool(factors)), weight)
+    return known, mean, sd
 
 
 # ---- Event logs ---------------------------------------------------------------------------------------------
