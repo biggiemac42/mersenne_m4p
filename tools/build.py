@@ -61,7 +61,7 @@ def load_imports():
 
 
 def apply_events(ex):
-    """Add log events: factors, completed TF ranges and ECM work per part."""
+    """Add log events: factors, completed TF ranges, and ECM work and P-1 runs per part."""
     ranges = {}
     for ev in m4p.read_events():
         p = ev["p"]
@@ -75,11 +75,15 @@ def apply_events(ex):
         elif kind == "ecm":
             w = m4p.curve_work(ev["b1"], ev["b2"], ev["curves"])
             curves = e.setdefault("curves", {})
-            for part in m4p.ECM_NUMBERS[ev["number"]]:
+            for part in m4p.NUMBERS[ev["number"]]:
                 curves[part] = curves.get(part, 0.0) + w
         elif kind == "ecm_work":
             totals = e.setdefault("totals", {})
             totals[ev["part"]] = totals.get(ev["part"], 0.0) + ev["work"]
+        elif kind == "pm1":
+            pm1 = e.setdefault("pm1", {})
+            for part in m4p.NUMBERS[ev["number"]]:
+                pm1.setdefault(part, []).append((ev["b1"], ev["b2"]))
         else:
             raise SystemExit(f"unknown event kind {kind!r}: {ev}")
     for p, rs in ranges.items():
@@ -99,42 +103,48 @@ def listed_factors(p, factors):
     return [q for q in factors if q < limit]
 
 
-def load_gimps_ecm():
-    """{part: [(p_max, t if the part has a known factor, t if not)]}: the ECM depths GIMPS has reached."""
-    depths = {}
+def load_external():
+    """Others' effort by part: {"ecm": {part: [(p_max, t if the part has a known factor, t if not)]},
+    "tf": {part: [(p_max, bits)]}}."""
+    external = {"ecm": {}, "tf": {}}
     for r in csv_rows("gimps_ecm.csv"):
-        depths.setdefault(r[0], []).append((int(r[1]), float(r[2]), float(r[3])))
-    return depths
+        external["ecm"].setdefault(r[0], []).append((int(r[1]), float(r[2]), float(r[3])))
+    for r in csv_rows("external_tf.csv"):
+        external["tf"].setdefault(r[0], []).append((int(r[1]), int(r[2])))
+    return external
 
 
-def model_inputs(p, e, gimps_ecm):
-    """(part of every factor, the listed factors, ECM work per part) for exponent p.
+def model_inputs(p, e, external):
+    """(part of every factor, the listed factors, ECM work per part, TF depth per part, P-1 runs per part) for p.
 
     A part's ECM work is the larger of GIMPS's depth and the recorded ecm_work totals (both count everyone's
-    effort), plus the curves logged as ecm events."""
+    effort), plus the curves logged as ecm events. A part's TF depth is the larger of this database's and others'."""
     part_of_q = {q: m4p.check_factor(p, q) for q in e["factors"]}
     factored = set(part_of_q.values())
-    work = {}
+    depth = m4p.tf_depth(p, e["tf"])
+    work, tf = {}, {}
     for part in m4p.PARTS:
-        gimps = max((m4p.work_for_t(t_fac if part in factored else t_none)
-                     for p_max, t_fac, t_none in gimps_ecm.get(part, []) if p <= p_max), default=0.0)
-        w = max(gimps, e.get("totals", {}).get(part, 0.0)) + e.get("curves", {}).get(part, 0.0)
+        floor = max((m4p.work_for_t(t_fac if part in factored else t_none)
+                     for p_max, t_fac, t_none in external["ecm"].get(part, []) if p <= p_max), default=0.0)
+        w = max(floor, e.get("totals", {}).get(part, 0.0)) + e.get("curves", {}).get(part, 0.0)
         if w > 0:
             work[part] = w
-    return part_of_q, listed_factors(p, e["factors"]), work
+        tf[part] = max([depth] + [bits for p_max, bits in external["tf"].get(part, []) if p <= p_max])
+    return part_of_q, listed_factors(p, e["factors"]), work, tf, e.get("pm1", {})
 
 
-def entry_json(p, e, gimps_ecm):
-    part_of_q, factors, work = model_inputs(p, e, gimps_ecm)
+def entry_json(p, e, external):
+    part_of_q, factors, work, tf, pm1 = model_inputs(p, e, external)
     by_part = {}
     for q in factors:
         by_part.setdefault(part_of_q[q], []).append(q)
-    tf = m4p.tf_depth(p, e["tf"])
-    known, mean, sd = m4p.model(p, factors, tf, work)
-    out = {"tf": tf}
+    known, mean, sd = m4p.model(p, factors, tf, work, pm1)
+    out = {"tf": m4p.tf_depth(p, e["tf"])}
     t = {part: round(m4p.t_for_work(work[part]), 1) for part in m4p.PARTS if work.get(part, 0) > 0}
     if t:
         out["t"] = t
+    if pm1:
+        out["pm1"] = {part: list(max(pm1[part], key=lambda r: (r[1], r[0]))) for part in m4p.PARTS if pm1.get(part)}
     if factors:
         out["factors"] = {part: [str(q) for q in by_part[part]] for part in m4p.PARTS if by_part.get(part)}
     log4 = {"known": round(known, 7)} if known is not None else {}
@@ -151,7 +161,7 @@ def main():
     start = time.time()
     ex = load_imports()
     apply_events(ex)
-    gimps_ecm = load_gimps_ecm()
+    external = load_external()
     primes = list(sympy.primerange(3, p_max + 1))
     stray = sorted(p for p in ex if p > p_max or not sympy.isprime(p))
     if stray:
@@ -163,7 +173,7 @@ def main():
         for p in primes:
             if lo <= p <= hi:
                 e = ex.get(p, {"factors": set(), "tf": None})
-                lines.append(f'"{p}": {json.dumps(entry_json(p, e, gimps_ecm), separators=(", ", ": "))}')
+                lines.append(f'"{p}": {json.dumps(entry_json(p, e, external), separators=(", ", ": "))}')
         path = os.path.join(DATA, f"{lo:06d}-{hi:06d}.json")
         with open(path + ".tmp", "w") as fh:
             fh.write("{\n" + ",\n".join(lines) + "\n}\n")

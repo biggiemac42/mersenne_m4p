@@ -191,18 +191,6 @@ def run(run_dir):
     print(f"{'stopped' if stopping else 'finished'}; {left} jobs left", flush=True)
 
 
-def prime_factors(p, reported):
-    """Primes of N (other than 3 and 5) in mfaktc's reported factors, which can be products of factors of
-    different parts."""
-    primes = set()
-    for f in reported:
-        q = int(f)
-        if pow(2, 4 * p, q) != 1:
-            raise SystemExit(f"p={p}: reported factor {q} does not divide 2^(4p)-1")
-        primes.update(r for r in sympy.factorint(q) if r not in (3, 5))
-    return sorted(primes)
-
-
 def results(d):
     path = os.path.join(d, "results.json.txt")
     if not os.path.exists(path):
@@ -225,7 +213,7 @@ def record(run_dir):
             prog = r["program"]
             by = f"mfaktc {prog['version']} M4P" if prog["name"] == "mfaktc" else prog["name"]
             p, at = r["exponent"], r["timestamp"].replace(" ", "T") + "Z"
-            primes = [str(q) for q in prime_factors(p, r.get("factors", []))]
+            primes = [str(q) for q in m4p.prime_factors(p, r.get("factors", []))]
             if r["rangecomplete"]:
                 events.append({"ev": "tf", "p": p, "lo": r["bitlo"], "hi": r["bithi"], "factors": primes,
                                "by": by, "at": at})
@@ -250,7 +238,7 @@ def collect(run_dir, out_csv):
     for d in band_dirs(run_dir):
         for r in results(d):
             p = r["exponent"]
-            found = ";".join(f"{q}:{m4p.part_of(p, q)}" for q in prime_factors(p, r.get("factors", [])))
+            found = ";".join(f"{q}:{m4p.part_of(p, q)}" for q in m4p.prime_factors(p, r.get("factors", [])))
             rows.append((p, r["bitlo"], r["bithi"], r["rangecomplete"], found, r["timestamp"]))
     with open(out_csv, "w", newline="") as fh:
         w = csv.writer(fh)

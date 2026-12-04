@@ -15,8 +15,18 @@ import sympy
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PARTS = ("M", "W", "L", "A")
-# Numbers ECM can run on, and the parts each one covers.
-ECM_NUMBERS = {"M": "M", "W": "W", "LA": "LA", "MW": "MW", "ALL": "MWLA"}
+# Numbers ECM and P-1 run on, the parts each one covers, and its form 2^(mult*p) + c with the small factors of it
+# that are not factors of N.
+NUMBERS = {"M": "M", "W": "W", "LA": "LA", "MW": "MW", "ALL": "MWLA"}
+NUMBER_FORMS = {"M": (1, -1, ()), "W": (1, 1, (3,)), "LA": (2, 1, (5,)), "MW": (2, -1, (3,)), "ALL": (4, -1, (3, 5))}
+
+
+def number_of(n, c):
+    """(p, number) for 2^n + c, the inverse of NUMBER_FORMS; ValueError if 2^n + c is none of them."""
+    for number, (mult, sign, _) in NUMBER_FORMS.items():
+        if sign == c and n % mult == 0 and (n // mult) % 2 == 1:
+            return n // mult, number
+    raise ValueError(f"2^{n}{c:+d} is not one of the numbers {sorted(NUMBERS)}")
 # Factors at or above 2^(ceil(log2(p * q0)) + 20) change log4(1 - phi/N) by < ~2^-20 / p relative and are omitted.
 CUTOFF_EXTRA_BITS = 20
 
@@ -43,6 +53,17 @@ def check_factor(p, q):
     if not sympy.isprime(q):
         raise ValueError(f"p={p}: {q} is not prime")
     return part_of(p, q)
+
+
+def prime_factors(p, reported):
+    """Primes of N (other than 3 and 5) in reported factors, which can be products of factors of different parts."""
+    primes = set()
+    for f in reported:
+        q = int(f)
+        if pow(2, 4 * p, q) != 1:
+            raise SystemExit(f"p={p}: reported factor {q} does not divide 2^(4p)-1")
+        primes.update(r for r in sympy.factorint(q) if r not in (3, 5))
+    return sorted(primes)
 
 
 def tf_depth(p, recorded):
@@ -93,6 +114,52 @@ def curve_work(b1, b2, curves):
     return curves * b1 * ((b2 / b1) / _loginterp(b1, GMP_B2_RATIO)) ** 0.25
 
 
+# ---- P-1 ----------------------------------------------------------------------------------------------------
+# mprime's P-1 on 2^n + c puts n in the stage-1 exponent, so it finds a factor q = 1 + mp*k of a part (mp = 2p for
+# M and W, 4p for L and A) when k is B1-smooth but for one prime up to B2: probability
+# rho(u) + integral_1^v rho(u - t) / t dt with u = ln k / ln B1, v = ln B2 / ln B1 (Dickman rho). The k of a prime
+# factor is a little smoother than a random number's, so this is slightly low.
+PM1_K_MULT = {"M": 2, "W": 2, "L": 4, "A": 4}
+PM1_U_MAX = 16.0
+_RHO_STEP = 1e-3
+_RHO_U = np.arange(0.0, 40.0 + _RHO_STEP, _RHO_STEP)
+
+
+def _dickman_rho():
+    """rho = 1 on [0, 1] and rho'(u) = -rho(u - 1) / u, on _RHO_U."""
+    rho = np.ones_like(_RHO_U)
+    one = int(round(1 / _RHO_STEP))
+    for i in range(one + 1, len(_RHO_U)):
+        rho[i] = rho[i - 1] - _RHO_STEP * rho[i - 1 - one] / _RHO_U[i - 1]
+    return np.maximum(rho, 0.0)
+
+
+_RHO = _dickman_rho()
+
+
+def pm1_find_prob(p, part, grid, b1, b2):
+    """Chance that P-1 with bounds (b1, b2) on a number containing `part` finds a factor at each grid size."""
+    ln_k = np.maximum(grid * math.log(10) - math.log(PM1_K_MULT[part] * p), 0.0)
+    lb1 = math.log(b1)
+    u = ln_k / lb1
+    prob = np.zeros_like(grid)
+    # Above PM1_U_MAX the chance is below ~1e-15 even counting stage 2: zero for the model.
+    near = u < PM1_U_MAX
+    un = u[near]
+    t = np.linspace(1.0, max(1.0, math.log(b2) / lb1), 48)
+    inner = np.interp(un[:, None] - t[None, :], _RHO_U, _RHO, right=0.0) / t * (un[:, None] > t)
+    prob[near] = np.minimum(np.interp(un, _RHO_U, _RHO, right=0.0) + np.trapezoid(inner, t, axis=1), 1.0)
+    return prob
+
+
+def pm1_miss(p, part, grid, runs):
+    """Chance that the P-1 runs [(b1, b2)] on a part all miss a factor at each grid size. Larger bounds find a
+    superset of what smaller ones find, so the best run decides (exact when the runs' bounds are nested)."""
+    if not runs:
+        return np.ones_like(grid)
+    return 1.0 - np.max([pm1_find_prob(p, part, grid, b1, b2) for b1, b2 in runs], axis=0)
+
+
 # ---- Model of log4(1 - phi/N) -----------------------------------------------------------------------------
 # Unknown factors of each part form a Poisson process with intensity 1/d per decimal digit d (the GIMPS rule,
 # ~1/b per bit level) above the TF depth, each missed by ECM with probability exp(-work / C(d)).
@@ -121,6 +188,12 @@ def intensity(grid, work):
     return np.exp(-work / np.exp(log_cost(grid))) / grid
 
 
+def part_intensity(p, part, grid, work, pm1):
+    """A part's unknown-factor intensity after its ECM work and P-1 runs. work: {part: ECM work};
+    pm1: {part: [(b1, b2)]}."""
+    return intensity(grid, work.get(part, 0.0)) * pm1_miss(p, part, grid, pm1.get(part, []))
+
+
 def sample_hidden(rng, grid, lam):
     """Sum of 10^-digits over a Poisson process with intensity lam on grid, in each of WORLDS worlds."""
     cdf = np.concatenate([[0.0], np.cumsum(lam[:-1] * STEP)])
@@ -135,17 +208,18 @@ def log4_with_hidden(log_prod, hidden, any_known):
     return log4_one_minus(log_prod - np.maximum(hidden, 0.0 if any_known else 10.0 ** -DMAX))
 
 
-def model(p, factors, tf_bits, work):
+def model(p, factors, tf, work, pm1):
     """(known, mean, sd) of log4(1 - phi/N): known from the listed factors alone; mean and sd over the model's
-    unknown factors. factors: list of ints; work: {part: ECM work}."""
+    unknown factors. factors: list of ints; tf: {part: TF depth in bits}; work: {part: ECM work};
+    pm1: {part: [(b1, b2)]}."""
     log_prod = sum(math.log1p(-1 / q) for q in factors)
     known = float(log4_one_minus(log_prod)) if factors else None
     rng = np.random.default_rng(p)
-    grid = digit_grid(p, tf_bits)
     hidden = np.zeros(WORLDS)
-    if grid.size:
-        for part in PARTS:
-            hidden += sample_hidden(rng, grid, intensity(grid, work.get(part, 0.0)))
+    for part in PARTS:
+        grid = digit_grid(p, tf[part])
+        if grid.size:
+            hidden += sample_hidden(rng, grid, part_intensity(p, part, grid, work, pm1))
     y = log4_with_hidden(log_prod, hidden, bool(factors))
     return known, float(y.mean()), float(y.std())
 
@@ -154,7 +228,8 @@ def model(p, factors, tf_bits, work):
 # logs/<machine>/<YYYY-MM>.jsonl, append-only, one JSON event per line. Event kinds:
 #   tf        {p, lo, hi, factors, by, at}            every candidate in [2^lo, 2^hi) tested; factors = primes found
 #   factor    {p, q, by, at}                          a prime factor found by any means
-#   ecm       {p, number, b1, b2, curves, by, at}     curves run on `number` (a key of ECM_NUMBERS)
+#   ecm       {p, number, b1, b2, curves, by, at}     curves run on `number` (a key of NUMBERS)
+#   pm1       {p, number, b1, b2, by, at}             one P-1 run on `number` (b2 = b1 when stage 2 was not run)
 #   ecm_work  {p, part, work, by, at}                 effort known only as a total (imports of older records)
 
 
