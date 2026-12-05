@@ -171,6 +171,8 @@ WORLDS = 4000
 STRATA = 80
 DMAX = 300.0
 STEP = 0.01
+# Confidence at which the smallest factor counts as known, or a bound on it as sure.
+SURE = 0.999
 
 
 def log4_one_minus(log_prod):
@@ -237,14 +239,34 @@ def log4_with_hidden(log_prod, hidden, any_known):
     return log4_one_minus(log_prod - np.maximum(hidden, 0.0 if any_known else 10.0 ** -DMAX))
 
 
+def unknown_intensity(p, tf, work, pm1):
+    """(grid, lam): digit sizes above the shallowest TF depth and the intensity of unknown factors of N there, each
+    part's counted above its own TF depth after its ECM work and P-1 runs."""
+    grid = digit_grid(p, min(tf.values()))
+    lam = sum(part_intensity(p, part, grid, work, pm1) * (grid >= tf[part] * math.log10(2)) for part in PARTS)
+    return grid, lam
+
+
+def smallest_unknown(p, q0, tf, work, pm1):
+    """(chance that N has no unknown prime factor below q0, or None without q0; the bits b below which the chance of
+    no unknown factor is at least SURE). The chance is e^-(expected unknown factors below)."""
+    grid, lam = unknown_intensity(p, tf, work, pm1)
+    if not grid.size:
+        return (1.0 if q0 else None), p
+    cum = np.cumsum(lam) * STEP
+    prob = math.exp(-float(np.interp(math.log10(q0), grid, cum, left=0.0))) if q0 else None
+    i = int(np.searchsorted(cum, -math.log(SURE), side="right"))
+    sure_digits = grid[0] if i == 0 else (grid[i - 1] + STEP if i < grid.size else p * math.log10(2))
+    return prob, sure_digits / math.log10(2)
+
+
 def model(p, factors, tf, work, pm1):
     """(known, mean, sd) of log4(1 - phi/N): known from the listed factors alone; mean and sd over the model's
     unknown factors. factors: list of ints; tf: {part: TF depth in bits}; work: {part: ECM work};
     pm1: {part: [(b1, b2)]}."""
     log_prod = sum(math.log1p(-1 / q) for q in factors)
     known = float(log4_one_minus(log_prod)) if factors else None
-    grid = digit_grid(p, min(tf.values()))
-    lam = sum(part_intensity(p, part, grid, work, pm1) * (grid >= tf[part] * math.log10(2)) for part in PARTS)
+    grid, lam = unknown_intensity(p, tf, work, pm1)
     hidden, weight = sample_hidden(np.random.default_rng(p), grid, lam)
     mean, sd = weighted_mean_sd(log4_with_hidden(log_prod, hidden, bool(factors)), weight)
     return known, mean, sd

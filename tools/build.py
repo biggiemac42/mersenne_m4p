@@ -1,4 +1,4 @@
-"""Rebuild data/ from the sheet imports in import/ and the machine logs in logs/.
+"""Rebuild data/ (and stats/, via stats.py) from the sheet imports in import/ and the machine logs in logs/.
 
 The output depends only on those inputs, so any machine can rebuild and a conflict in data/ is resolved by
 pulling and rebuilding. Every factor is checked to be a prime factor of N before it is written.
@@ -15,6 +15,7 @@ import time
 import sympy
 
 import m4p
+import stats
 import steps
 
 IMPORT = os.path.join(m4p.REPO, "import")
@@ -152,6 +153,14 @@ def entry_json(p, e, external):
         out["pm1"] = {part: list(max(pm1[part], key=lambda r: (r[1], r[0]))) for part in m4p.PARTS if pm1.get(part)}
     if factors:
         out["factors"] = {part: [str(q) for q in by_part[part]] for part in m4p.PARTS if by_part.get(part)}
+    # Below 2^tf the smallest listed factor is proven smallest; above, or with none listed, the model says how
+    # likely it is the smallest, and below what size it is sure no unknown factor hides.
+    q0 = min(factors) if factors else None
+    if q0 is None or q0 >= 2 ** out["tf"]:
+        prob, sure_bits = m4p.smallest_unknown(p, q0, tf, work, pm1)
+        if prob is not None:
+            out["q0_smallest"] = round(prob, 6)
+        out["sure_bits"] = math.floor(sure_bits * 10) / 10
     log4 = {"known": round(known, 7)} if known is not None else {}
     # Below SD_FLOOR the spread is float rounding, not the model.
     log4.update(mean=round(mean, 7), sd=float(f"{sd:.2g}") if sd >= SD_FLOOR else 0.0)
@@ -205,6 +214,7 @@ def main():
         os.replace(path + ".tmp", path)
         print(f"{os.path.relpath(path, m4p.REPO)}: {len(shard_lines)} exponents ({time.time() - start:.0f} s)",
               flush=True)
+    stats.main()
 
 
 if __name__ == "__main__":
