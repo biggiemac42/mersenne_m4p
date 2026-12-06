@@ -17,22 +17,28 @@ JOB_SECONDS = 0.25
 MAX_BITS = 95
 # CPU work runs one job per core on this many cores; the GPU runs one TF job at a time.
 CORES = 16
-# mprime 30.19 P-1 on a Ryzen 9 9950X with 16 workers at 1000 MB each, per core, for a number 2^n±1: power laws fitted
-# to ~1200 runs on 2^p+1 and 2^(2p)+1 (n 51k-2M, B2 5e7-1.5e10; rms error 1.3x), as (seconds at n = 1e6, exponent of
-# n, exponent of the bound). Stage 1 per 1e5 of B1, stage-2 setup and stage 2 at B2 = 1e9; stage 2 grows faster than
-# n because the fixed memory holds fewer, larger residues.
-PM1_STAGE1 = (7.04, 1.086)
-PM1_INIT = (2.89, 0.440, 0.071)
-PM1_STAGE2 = (224.0, 1.768, 0.986)
+# P-1 runs with at most PM1_HIGH_MEM_WORKERS workers in stage 2 at once, each with PM1_MEMORY_MB: more than about 10
+# concurrent stage 2s saturate the memory bandwidth, while stage 1 is unaffected by them.
+PM1_HIGH_MEM_WORKERS = 10
+PM1_MEMORY_MB = 8000
+# mprime 30.19 P-1 on a Ryzen 9 9950X (96 GB DDR5-3600) with 16 workers, all allowed stage 2 at once with 5000 MB
+# each, per core, for a number 2^n±1: power laws fitted to 116 runs on 2^p+1 and 2^(2p)+1 (n 100k-1.9M, B2 5e7-5e10;
+# rms error 1.1x stage 1, 1.5x stage 2), as (seconds at n = 1e6, exponent of n, exponent of the bound). Stage 1 per
+# 1e5 of B1, stage-2 setup and stage 2 at B2 = 1e9. At 1000 MB per worker stage 2 grew as n^1.77 B2^0.99: the memory
+# held too few residues.
+PM1_STAGE1 = (7.18, 1.110)
+PM1_INIT = (7.05, 0.358, 0.204)
+PM1_STAGE2 = (110.0, 1.434, 0.876)
 PM1_NUMBERS = ("W", "LA")
 # mprime refuses B1 below 50000.
 PM1_MIN_B1 = 50000
 PM1_LADDER = [(5e4, 5e7), (1.5e5, 3e8), (5e5, 2e9), (1.5e6, 1.5e10), (5e6, 5e10)]
-# mprime 30.19 ECM with 16 workers at 1500 MB each, fitted to ~44k curves (n 20k-400k, B1 5e4-4.4e6): stage 1 is
-# this many times P-1's stage 1 at the same n and B1; stage 2 / stage 1 and mprime's B2 / B1 as
-# (value at n = 1e6 and B1 = 1e6, exponent of B1, exponent of n).
-ECM_STAGE1_VS_PM1 = 8.5
-ECM_S2_RATIO = (0.30, -0.240, -0.127)
+# mprime 30.19 ECM with 16 workers: stage 1 is this many times P-1's stage 1 at the same n and B1; stage 2 / stage 1
+# and mprime's B2 / B1 as (value at n = 1e6 and B1 = 1e6, exponent of B1, exponent of n). Stage 1 and stage 2 are
+# fitted to 7.7k curves at 8000 MB each with MaxHighMemWorkers=10 (n 2e5-1.8e6, B1 5e4-2.65e5); B2 to ~44k curves
+# at 1500 MB (n 20k-400k, B1 5e4-4.4e6), which cover larger B1.
+ECM_STAGE1_VS_PM1 = 9.5
+ECM_S2_RATIO = (0.378, -0.221, -0.150)
 ECM_B2_RATIO = (736.0, 0.262, -0.323)
 ECM_NUMBERS = ("W", "LA")
 ECM_MIN_B1 = 50000
@@ -151,6 +157,11 @@ def level_value(p, log_prod, any_known, b, work, tf, pm1):
 def pm1_value(p, log_prod, any_known, work, tf, pm1, number, b1, b2):
     """Expected drop in Var(log4(1 - phi/N)) from P-1 with (b1, b2) on `number`, after the work already done."""
     return Unknowns(p, log_prod, any_known, min(tf.values()), work, tf, pm1).pm1_value(number, b1, b2)
+
+
+def ecm_value(p, log_prod, any_known, work, tf, pm1, number, added):
+    """Expected drop in Var(log4(1 - phi/N)) from `added` ECM work on `number`, after the work already done."""
+    return Unknowns(p, log_prod, any_known, min(tf.values()), work, tf, pm1).ecm_value(number, added)
 
 
 # ---- The next step of each kind -----------------------------------------------------------------------------
