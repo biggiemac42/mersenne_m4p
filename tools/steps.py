@@ -2,7 +2,7 @@
 
 A piece of work is worth the expected drop in Var(log4) from learning its outcome, under the model in m4p.py.
 `next_steps` gives, for one exponent, the next piece of trial factoring, P-1 and ECM and how fast each narrows log4's
-standard deviation; build.py writes it into data/ and next_work.py plans from the same functions.
+standard deviation; build.py writes it into data/, and job planners kept outside the database use the same functions.
 """
 import math
 
