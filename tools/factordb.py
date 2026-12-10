@@ -5,7 +5,9 @@ address for an hour), and per-connection budgets per 30-minute window. Requests 
 apart, and wait for the window to reset once any budget passes QUOTA_SHARE of its cap. Requests are anonymous.
 """
 import collections
+import glob
 import json
+import os
 import time
 import urllib.error
 import urllib.request
@@ -23,6 +25,41 @@ QUOTA_CHECK_EVERY = 20
 CHECK_AFTER_MS = 60_000
 CHECK_AFTER_IDS = 250
 QUOTA_SHARE = 0.5
+
+
+def ledger_dir():
+    return os.path.join(m4p.REPO, "factordb")
+
+
+def read_ledger():
+    """{p: primes of 2^(4p)-1 that factordb is known to hold}, from every machine's factordb/<machine>.jsonl (lines
+    {p, q: [...], how, at})."""
+    held = collections.defaultdict(set)
+    for path in sorted(glob.glob(os.path.join(ledger_dir(), "*.jsonl"))):
+        with open(path) as fh:
+            for line in fh:
+                if line.strip():
+                    entry = json.loads(line)
+                    held[entry["p"]].update(int(q) for q in entry["q"])
+    return held
+
+
+def append_ledger(entries, how):
+    """Add [(p, primes)] to this machine's ledger as held by factordb; `how` says how we know (listed, reported...)."""
+    at = m4p.utc_now()
+    text = "".join(json.dumps({"p": p, "q": [str(q) for q in sorted(qs)], "how": how, "at": at},
+                              separators=(",", ":")) + "\n" for p, qs in entries if qs).encode()
+    if not text:
+        return
+    os.makedirs(ledger_dir(), exist_ok=True)
+    # One O_APPEND write, as in m4p.append_events.
+    fd = os.open(os.path.join(ledger_dir(), f"{m4p.machine_name()}.jsonl"),
+                 os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        if os.write(fd, text) != len(text):
+            raise OSError("short write to the factordb ledger")
+    finally:
+        os.close(fd)
 
 
 class Refused(Exception):
