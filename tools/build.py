@@ -1,4 +1,5 @@
-"""Rebuild data/ (and stats/, via stats.py) from the sheet imports in import/ and the machine logs in logs/.
+"""Rebuild data/, data_pretty/ (a human-readable line per exponent) and stats/ (via stats.py) from the sheet imports
+in import/ and the machine logs in logs/.
 
 The output depends only on those inputs, so any machine can rebuild and a conflict in data/ is resolved by
 pulling and rebuilding. Every factor is checked to be a prime factor of N before it is written.
@@ -20,6 +21,10 @@ import steps
 
 IMPORT = os.path.join(m4p.REPO, "import")
 DATA = os.path.join(m4p.REPO, "data")
+# One line per exponent: p, the size below which the model is m4p.SURE sure N has no unknown factor (from TF, ECM and
+# P-1 together, rounded down to one figure), then the factors data/ lists, ascending.
+PRETTY = os.path.join(m4p.REPO, "data_pretty")
+PRETTY_HEADER = "exponent, no unknown factor below (99.9% sure), known factors ascending"
 SD_FLOOR = 1e-14
 # Exponents per task of the parallel build.
 CHUNK = 500
@@ -140,6 +145,11 @@ def model_inputs(p, e, external):
 
 
 def entry_json(p, e, external):
+    return entry(p, e, external)[0]
+
+
+def entry(p, e, external):
+    """(the data/ entry, the data_pretty/ line) of p."""
     part_of_q, factors, work, tf, pm1 = model_inputs(p, e, external)
     by_part = {}
     for q in factors:
@@ -156,11 +166,12 @@ def entry_json(p, e, external):
     # Below 2^tf the smallest listed factor is proven smallest; above, or with none listed, the model says how
     # likely it is the smallest, and below what size it is sure no unknown factor hides.
     q0 = min(factors) if factors else None
+    prob, sure_bits = m4p.smallest_unknown(p, q0, tf, work, pm1)
     if q0 is None or q0 >= 2 ** out["tf"]:
-        prob, sure_bits = m4p.smallest_unknown(p, q0, tf, work, pm1)
         if prob is not None:
             out["q0_smallest"] = round(prob, 6)
         out["sure_bits"] = math.floor(sure_bits * 10) / 10
+    pretty = ", ".join([str(p), sci1(sure_bits)] + [str(q) for q in factors])
     log4 = {"known": round(known, 7)} if known is not None else {}
     # Below SD_FLOOR the spread is float rounding, not the model.
     log4.update(mean=round(mean, 7), sd=float(f"{sd:.2g}") if sd >= SD_FLOOR else 0.0)
@@ -170,19 +181,28 @@ def entry_json(p, e, external):
         if nxt:
             out["next"] = {"best": max(nxt, key=lambda kind: nxt[kind][0]),
                            **{kind: [sig2(step[0]), sig2(step[1])] + step[2:] for kind, step in nxt.items()}}
-    return out
+    return out, pretty
 
 
 def sig2(x):
     return float(f"{x:.2g}")
 
 
+def sci1(bits):
+    """2^bits rounded down to one significant figure, as 3e18."""
+    x = bits * math.log10(2)
+    exp = math.floor(x)
+    # The relative nudge keeps exact powers like 2^3 = 8 from landing a hair under their leading digit.
+    digit = int(10 ** (x - exp) * (1 + 1e-12))
+    return f"1e{exp + 1}" if digit == 10 else f"{digit}e{exp}"
+
+
 def entry_lines(primes):
-    """data/ lines for some exponents, from the state main() leaves in _EX and _EXTERNAL."""
+    """(data/ line, data_pretty/ line) for some exponents, from the state main() leaves in _EX and _EXTERNAL."""
     lines = []
     for p in primes:
-        entry = entry_json(p, _EX.get(p, {"factors": set(), "tf": None}), _EXTERNAL)
-        lines.append(f'"{p}": {json.dumps(entry, separators=(", ", ": "))}')
+        out, pretty = entry(p, _EX.get(p, {"factors": set(), "tf": None}), _EXTERNAL)
+        lines.append((f'"{p}": {json.dumps(out, separators=(", ", ": "))}', pretty))
     return lines
 
 
@@ -205,15 +225,19 @@ def main():
     # Forked workers share ex and external; results come back in order.
     with multiprocessing.get_context("fork").Pool(len(os.sched_getaffinity(0))) as pool:
         lines = [line for chunk in pool.imap(entry_lines, chunks) for line in chunk]
+    os.makedirs(PRETTY, exist_ok=True)
     for lo in range(0, primes[-1] + 1, shard):
         hi = lo + shard - 1
         shard_lines = [line for p, line in zip(primes, lines) if lo <= p <= hi]
         path = os.path.join(DATA, f"{lo:06d}-{hi:06d}.json")
         with open(path + ".tmp", "w") as fh:
-            fh.write("{\n" + ",\n".join(shard_lines) + "\n}\n")
+            fh.write("{\n" + ",\n".join(line for line, _ in shard_lines) + "\n}\n")
         os.replace(path + ".tmp", path)
-        print(f"{os.path.relpath(path, m4p.REPO)}: {len(shard_lines)} exponents ({time.time() - start:.0f} s)",
-              flush=True)
+        path = os.path.join(PRETTY, f"{lo:06d}-{hi:06d}.txt")
+        with open(path + ".tmp", "w") as fh:
+            fh.write(PRETTY_HEADER + "\n" + "".join(pretty + "\n" for _, pretty in shard_lines))
+        os.replace(path + ".tmp", path)
+        print(f"{lo:06d}-{hi:06d}: {len(shard_lines)} exponents ({time.time() - start:.0f} s)", flush=True)
     stats.main()
 
 
