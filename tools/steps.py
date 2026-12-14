@@ -11,9 +11,12 @@ import numpy as np
 import m4p
 
 # M4P mfaktc on an RTX 4090: one bit level at 2^60 for p = 189223 takes 19 s, scaling as 2^b / p, plus a fixed
-# cost per job.
+# cost per job (one Factor= line, however many levels it spans). mfaktc picks one kernel per job: one starting at
+# 2^BARRETT_BITS or above runs barrett76, BARRETT_SPEED times the time of the 75bit kernel used below it. Measured
+# over 153k jobs in Dec 2026.
 REF_SECONDS, REF_BITS, REF_P = 19.0, 60, 189223
-JOB_SECONDS = 0.25
+JOB_SECONDS = 0.3
+BARRETT_BITS, BARRETT_SPEED = 64, 0.68
 MAX_BITS = 95
 # CPU work runs one job per core on this many cores; the GPU runs one TF job at a time.
 CORES = 16
@@ -51,9 +54,25 @@ DOUBLE_DIGITS = 20
 
 
 # ---- Costs ---------------------------------------------------------------------------------------------------
-def level_hours(p, b):
-    """GPU-hours to trial factor p over [2^b, 2^(b+1))."""
-    return (REF_SECONDS * 2.0 ** (b - REF_BITS) * REF_P / p + JOB_SECONDS) / 3600
+def level_seconds(p, b):
+    """GPU-seconds of sieving work to trial factor p over [2^b, 2^(b+1)) on the 75bit kernel, without the job cost."""
+    return REF_SECONDS * 2.0 ** (b - REF_BITS) * REF_P / p
+
+
+def tf_hours(p, lo, hi):
+    """GPU-hours of one mfaktc job trial factoring p over [2^lo, 2^hi)."""
+    speed = BARRETT_SPEED if lo >= BARRETT_BITS else 1.0
+    return (JOB_SECONDS + speed * sum(level_seconds(p, b) for b in range(lo, hi))) / 3600
+
+
+def tf_step_bits(p, depth):
+    """Where the next TF job from depth should stop: at least one level, then on while each further level's work is
+    below the job cost (so it rides along nearly free), never crossing BARRETT_BITS (the job above it runs the faster
+    kernel) or MAX_BITS."""
+    hi = depth + 1
+    while hi < MAX_BITS and hi != BARRETT_BITS and level_seconds(p, hi) < JOB_SECONDS:
+        hi += 1
+    return hi
 
 
 def pm1_hours(p, number, b1, b2):
@@ -126,9 +145,9 @@ class Unknowns:
     def value(self, lam_found):
         return outcome_value(self.p, self.grid, self.log_prod, self.any_known, lam_found, self.total - lam_found)
 
-    def level_value(self, b):
-        """Trial factoring over [2^b, 2^(b+1)); b at or above the grid's lo_bits."""
-        return self.value(self.total * (self.grid < (b + 1) * math.log10(2)) * (self.grid >= b * math.log10(2)))
+    def tf_value(self, lo, hi):
+        """Trial factoring over [2^lo, 2^hi); lo at or above the grid's lo_bits."""
+        return self.value(self.total * (self.grid < hi * math.log10(2)) * (self.grid >= lo * math.log10(2)))
 
     def pm1_value(self, number, b1, b2):
         """P-1 with (b1, b2) on `number`: it finds what the recorded P-1 runs on those parts did not."""
@@ -148,10 +167,10 @@ class Unknowns:
         return self.value(sum(self.lam[part] for part in m4p.NUMBERS[number]) * caught)
 
 
-def level_value(p, log_prod, any_known, b, work, tf, pm1):
-    """Expected drop in Var(log4(1 - phi/N)) from trial factoring p over [2^b, 2^(b+1)), with all factors below 2^b
+def tf_value(p, log_prod, any_known, lo, hi, work, tf, pm1):
+    """Expected drop in Var(log4(1 - phi/N)) from trial factoring p over [2^lo, 2^hi), with all factors below 2^lo
     known, and those of each part below 2^tf[part] (a deeper search of that part alone)."""
-    return Unknowns(p, log_prod, any_known, b, work, tf, pm1).level_value(b)
+    return Unknowns(p, log_prod, any_known, lo, work, tf, pm1).tf_value(lo, hi)
 
 
 def pm1_value(p, log_prod, any_known, work, tf, pm1, number, b1, b2):
@@ -190,7 +209,8 @@ def next_steps(p, factors, work, tf, depth, pm1, sd):
     """The next step of each kind for p, each as [rate, hours, what]: rate is the first-order drop in log4's sd per
     hour of the machine's whole resource for that kind (the GPU for TF, all CORES cores for P-1 and ECM), hours the
     job's own GPU- or core-hours. Kinds with nothing left to do are left out. depth: the TF depth of p (all parts).
-    TF: [rate, hours, bits to reach]; P-1: [rate, hours, number, B1, B2]; ECM: [rate, hours, number, B1, curves]."""
+    TF (one job, see tf_step_bits): [rate, hours, bits to reach]; P-1: [rate, hours, number, B1, B2];
+    ECM: [rate, hours, number, B1, curves]."""
     if sd <= 0:
         return {}
     unknowns = Unknowns(p, sum(math.log1p(-1 / q) for q in factors), bool(factors), depth, work, tf, pm1)
@@ -200,8 +220,9 @@ def next_steps(p, factors, work, tf, depth, pm1, sd):
 
     out = {}
     if depth < MAX_BITS:
-        hours = level_hours(p, depth)
-        out["tf"] = [rate(unknowns.level_value(depth), hours, 1), hours, depth + 1]
+        hi = tf_step_bits(p, depth)
+        hours = tf_hours(p, depth, hi)
+        out["tf"] = [rate(unknowns.tf_value(depth, hi), hours, 1), hours, hi]
     steps = []
     for number in PM1_NUMBERS:
         i = first_rung(number, pm1)
