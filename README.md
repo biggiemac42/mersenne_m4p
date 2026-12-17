@@ -7,12 +7,17 @@ These numbers arise in the protection mechanism of the Freudenthal problem with 
 Each of the two terms additionally splits into two further factors. 4^p-1 = (2^p-1) * (2^p+1) is the classical Mersenne and Wagstaff numbers, the latter divisible by 3. 4^p+1 admits an Aurifeuillian factorization as (2^p-2^q+1) * (2^p+2^q+1) where q = (p+1)/2. One of these factors is divisible by 5. In this database, the factors are labeled by which term they come from, using the labels M, W, L and A respectively.
 
 `data/` holds a file for each set of exponents within a 100k range. The content per exponent is:
-- list of known factors (excluding factors that are "too large", more on this below)
+- list of known factors grouped by label (excluding factors that are "too large", more on this below)
 - current TF depth
 - current ECM T level
 - current P-1 highest bounds searched
 - log4 of "natural density of values which include 2p protection at this p" (both a base value assuming all factors have already been found, and mean/sd when modeling unknown factors)
 - most valuable next work sorted by how quickly it reduces the sd of the log of modeled natural density
+- 99.9% confidence bound below which no factor is missing, in bits
+
+For human eyes, the folder `data_pretty/` tries to have better signal to noise ratio.  The content per exponent is:
+- 99.9% confidence bound below which no factor is missing, in scientific notation with one significant digit
+- list of known factors increasing
 
 There is a cap on factors at 2^20\*p\*q where p is the exponent and q is the smallest factor of (16^p-1)/15. This typically excludes factors that would change the log by less than 10^-6.
 
