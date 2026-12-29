@@ -8,6 +8,7 @@ Exponents whose smallest prime factor q0 (other than 3 and 5) is known, ranked b
 
 | p | log_2p(q0) | bits | part | q0 | k | sure |
 |---|---|---|---|---|---|---|
+| 254783 | 6.647 | 126.0 | M | 86312096230695284555233998622145381207 | 169383546450695855993598471291541 | 0.999004 |
 | 68227 | 6.491 | 110.7 | A | 2141822145518662413146468668461413 | 15696294322765638333405167078 | 0.999205 |
 | 2267 | 6.465 | 78.5 | L | 434417855820434767471513 | 95813377993038104868 | 1.000000 |
 | 20287 | 6.464 | 99.0 | M | 612697869056899302785577533959 | 15100750950285880188928317 | 0.999996 |
@@ -107,11 +108,10 @@ Exponents whose smallest prime factor q0 (other than 3 and 5) is known, ranked b
 | 140123 | 3.677 | 66.5 | A | 107775514657705143749 | 384574676026438 | 0.999892 |
 | 134513 | 3.671 | 66.2 | M | 85634771184803920679 | 318314107873603 | 0.999938 |
 | 88339 | 3.667 | 63.9 | L | 17432320324518758173 | 98667181678074 | 1.000000 |
-| 262783 | 3.663 | 69.6 | M | 904833037819180707199 | 1721635413666753 | 0.999667 |
 
 ## Smallest factor still unknown (100)
 
-Of the 429 exponents whose smallest factor is neither below 2^tf nor sure to 0.999, the 100 whose smallest factor is surely largest relative to p. `sure_bits` is the size 2^b below which the model is 0.999 sure N has no unknown factor, from TF, ECM and P-1 together; the list is ranked by log_2p(2^b). Where a factor is known it bounds the smallest from above, and `sure` is the chance it is the smallest.
+Of the 428 exponents whose smallest factor is neither below 2^tf nor sure to 0.999, the 100 whose smallest factor is surely largest relative to p. `sure_bits` is the size 2^b below which the model is 0.999 sure N has no unknown factor, from TF, ECM and P-1 together; the list is ranked by log_2p(2^b). Where a factor is known it bounds the smallest from above, and `sure` is the chance it is the smallest.
 
 | p | log_2p(2^b) above | sure_bits | tf | smallest known | log_2p | part | sure |
 |---|---|---|---|---|---|---|---|
@@ -187,7 +187,6 @@ Of the 429 exponents whose smallest factor is neither below 2^tf nor sure to 0.9
 | 212447 | 4.027 | 75.3 | 63 | 6461788120900931207663028628501 | 5.474 | A | 0.580730 |
 | 559831 | 4.026 | 80.9 | 66 |  |  |  |  |
 | 235793 | 4.011 | 75.6 | 64 | 286933894325333321837884813589111 | 5.721 | M | 0.496760 |
-| 254783 | 4.009 | 76.0 | 64 | 86312096230695284555233998622145381207 | 6.647 | M | 0.271868 |
 | 572587 | 3.990 | 80.3 | 66 |  |  |  |  |
 | 635659 | 3.990 | 80.9 | 66 |  |  |  |  |
 | 574631 | 3.989 | 80.3 | 66 |  |  |  |  |
@@ -215,6 +214,7 @@ Of the 429 exponents whose smallest factor is neither below 2^tf nor sure to 0.9
 | 687517 | 3.938 | 80.3 | 67 |  |  |  |  |
 | 743777 | 3.936 | 80.7 | 67 |  |  |  |  |
 | 729301 | 3.931 | 80.5 | 67 |  |  |  |  |
+| 680993 | 3.931 | 80.1 | 67 |  |  |  |  |
 
 ## Least certain log4 (25)
 
